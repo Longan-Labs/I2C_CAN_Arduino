@@ -16,6 +16,7 @@ private:
     unsigned char m_RTR;
     unsigned char m_EXT;
     
+    bool writeRegister(byte reg, byte len, const byte *data);
     unsigned char makeCheckSum(unsigned char *dta, int len);
     
 public:
@@ -28,6 +29,8 @@ public:
 public:
     
     I2C_CAN(unsigned char __addr);
+    // Compare begin, init_Mask, init_Filt and sendMsgBuf with CAN_OK (0).
+    // The read methods return 1 for a valid frame and 0 on failure.
     byte begin(byte speedset);                                      // init can
     byte init_Mask(byte num, byte ext, unsigned long ulData);       // init Masks
     byte init_Filt(byte num, byte ext, unsigned long ulData);       // init filters

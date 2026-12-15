@@ -11,81 +11,61 @@ void I2C_CAN::begin()
     Wire.begin();
 }
 
-void I2C_CAN::IIC_CAN_SetReg(unsigned char __reg, unsigned char __len, unsigned char *__dta)
+bool I2C_CAN::writeRegister(byte reg, byte len, const byte *data)
 {
     Wire.beginTransmission(IIC_ADDR);
-    Wire.write(__reg);
-    for(int i=0; i<__len; i++)
+    bool ok = Wire.write(reg) == 1;
+    for (byte i = 0; ok && i < len; ++i)
+        ok = Wire.write(data[i]) == 1;
+    return Wire.endTransmission() == 0 && ok;
+}
+
+void I2C_CAN::IIC_CAN_SetReg(unsigned char reg, unsigned char len, unsigned char *data)
+{
+    writeRegister(reg, len, data);
+}
+
+void I2C_CAN::IIC_CAN_SetReg(unsigned char reg, unsigned char value)
+{
+    writeRegister(reg, 1, &value);
+}
+
+bool I2C_CAN::IIC_CAN_GetReg(unsigned char reg, unsigned char *data)
+{
+    return IIC_CAN_GetReg(reg, 1, data);
+}
+
+bool I2C_CAN::IIC_CAN_GetReg(unsigned char reg, int len, unsigned char *data)
+{
+    if (!data || len <= 0 || len > 255 || !writeRegister(reg, 0, NULL))
+        return false;
+
+    if (Wire.requestFrom(IIC_ADDR, (byte)len) != (byte)len)
+        return false;
+    for (int i = 0; i < len; ++i)
     {
-        Wire.write(__dta[i]);
+        int value = Wire.read();
+        if (value < 0) return false;
+        data[i] = (byte)value;
     }
-    Wire.endTransmission();
-    
+    return true;
 }
 
-void I2C_CAN::IIC_CAN_SetReg(unsigned char __reg, unsigned char __dta)
-{
-    Wire.beginTransmission(IIC_ADDR);
-    Wire.write(__reg);
-    Wire.write(__dta);
-    Wire.endTransmission();
-}
-
-bool I2C_CAN::IIC_CAN_GetReg(unsigned char __reg, unsigned char *__dta)
-{
-    Wire.beginTransmission(IIC_ADDR);
-    Wire.write(__reg);
-    Wire.endTransmission();
-    Wire.requestFrom(IIC_ADDR, 1);
-    
-    while(Wire.available())
-    {
-        *__dta = Wire.read();
-        return 1;
-    }
-    
-    return 0;
-}
-
-bool I2C_CAN::IIC_CAN_GetReg(unsigned char __reg, int len, unsigned char *__dta)
-{
-    Wire.beginTransmission(IIC_ADDR);
-    Wire.write(__reg);
-    Wire.endTransmission();
-    Wire.requestFrom(IIC_ADDR, len);
-    
-    int __len = 0;
-    
-    while(Wire.available())
-    {
-        __dta[__len++] = Wire.read();
-    }
-    
-    return (len == __len);
-}
-
-
-byte I2C_CAN::begin(byte speedset)                                      // init can
+byte I2C_CAN::begin(byte speedset)
 {
     Wire.begin();
-    
-    IIC_CAN_SetReg(REG_BAUD, speedset);
+    if (!writeRegister(REG_BAUD, 1, &speedset)) return CAN_FAILINIT;
     delay(10);
-    
-    unsigned char __speed = 0;
-    
-    if(IIC_CAN_GetReg(REG_BAUD, &__speed))
-    {
-        if(speedset == __speed)return 1;
-        
-    }
-    
-    delay(100);
-    return 0;
+
+    byte actual = 0;
+    if (!IIC_CAN_GetReg(REG_BAUD, &actual) || actual != speedset)
+        return CAN_FAILINIT;
+    return CAN_OK;
 }
 
 byte I2C_CAN::init_Mask(byte num, byte ext, unsigned long ulData)       // init Masks
 {
+    if (num > 1) return CAN_FAIL;
     unsigned char dta[5];
     
     dta[0] = ext;
@@ -96,12 +76,14 @@ byte I2C_CAN::init_Mask(byte num, byte ext, unsigned long ulData)       // init 
     
     unsigned char mask = (num == 0) ? REG_MASK0 : REG_MASK1;
     
-    IIC_CAN_SetReg(mask, 5, dta);
+    if (!writeRegister(mask, 5, dta)) return CAN_FAIL;
     delay(50);
+    return CAN_OK;
 }
 
 byte I2C_CAN::init_Filt(byte num, byte ext, unsigned long ulData)       // init filters
 {
+    if (num > 5) return CAN_FAIL;
     unsigned char dta[5];
     
     dta[0] = ext;
@@ -112,13 +94,15 @@ byte I2C_CAN::init_Filt(byte num, byte ext, unsigned long ulData)       // init 
     
     unsigned char filt = (7+num)*0x10;
     
-    IIC_CAN_SetReg(filt, 5, dta);
+    if (!writeRegister(filt, 5, dta)) return CAN_FAIL;
     delay(50);
+    return CAN_OK;
 }
 
 byte I2C_CAN::sendMsgBuf(unsigned long id, byte ext, byte rtr, byte len, byte *buf)     // send buf
 {
-    unsigned char dta[16];
+    if (len > 8 || (len && !buf)) return CAN_FAILTX;
+    unsigned char dta[16] = {0};
     
     dta[0] = 0xff & (id >> 24);
     dta[1] = 0xff & (id >> 16);
@@ -137,64 +121,38 @@ byte I2C_CAN::sendMsgBuf(unsigned long id, byte ext, byte rtr, byte len, byte *b
     
     dta[15] = makeCheckSum(dta, 15);
     
-    IIC_CAN_SetReg(REG_SEND, 16, dta);
+    return writeRegister(REG_SEND, 16, dta) ? CAN_OK : CAN_FAILTX;
 }
 
 byte I2C_CAN::sendMsgBuf(unsigned long id, byte ext, byte len, byte *buf)               // send buf
 {
-    sendMsgBuf(id, ext, 0, len, buf);
-
+    return sendMsgBuf(id, ext, 0, len, buf);
 }
 
 byte I2C_CAN::readMsgBuf(byte *len, byte *buf)                          // read buf
 {
-    readMsgBufID(&m_ID, len, buf);
+    return readMsgBufID(&m_ID, len, buf);
 }
 
 byte I2C_CAN::readMsgBufID(unsigned long *ID, byte *len, byte *buf)     // read buf with object ID
 {
-    //IIC_CAN_GetReg(unsigned char __reg, int len, unsigned char *__dta)
-    unsigned long id = 0;
-    
+    if (!len) return 0;
+    *len = 0;
     unsigned char dta[16];
-    
-    IIC_CAN_GetReg(REG_RECV, 16, dta);
-    
-    unsigned char __checksum = makeCheckSum(dta, 15);
-    
-    if(__checksum == dta[15])           // checksum ok
-    {
-        id = dta[0];
-        id <<= 8;
-        id += dta[1];
-        id <<= 8;
-        id += dta[2];
-        id <<= 8;
-        id += dta[3];
-        
-        *ID = id;
-        
-        m_ID  = id;
-        m_EXT = dta[4];
-        m_RTR = dta[5];
-        
-        *len = dta[6];
-        
-        //Serial.print("readMsgBufID, len = ");
-        //Serial.println(*len);
-        
-        if(*len > 8)return 0;
-        
-        for(int i=0; i<*len; i++)
-            buf[i] = dta[7+i];
-        
-        return 1;
-    }
-    else 
-    {
-        //Serial.println("CHECKSUM ERROR");
+    if (!ID || !buf || !IIC_CAN_GetReg(REG_RECV, 16, dta))
         return 0;
-    }
+    if (dta[6] > 8 || makeCheckSum(dta, 15) != dta[15])
+        return 0;
+
+    m_ID = ((unsigned long)dta[0] << 24) | ((unsigned long)dta[1] << 16)
+         | ((unsigned long)dta[2] << 8) | dta[3];
+    *ID = m_ID;
+    m_EXT = dta[4];
+    m_RTR = dta[5];
+    *len = dta[6];
+    for (byte i = 0; i < *len; ++i)
+        buf[i] = dta[7+i];
+    return 1;
 }
 
 byte I2C_CAN::checkReceive(void)                                        // if something received
